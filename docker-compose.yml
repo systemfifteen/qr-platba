@@ -22,7 +22,7 @@ services:
     cpus: 0.5
     labels:
       - traefik.enable=true
-      - traefik.docker.network=COOLIFY_APP_UUID
+      - traefik.docker.network=oguxzhm2e3o1cjz7sczv5weu
       - traefik.http.services.qrplatba.loadbalancer.server.port=8080
       - traefik.http.middlewares.qrplatba-redirect-https.redirectscheme.scheme=https
       - traefik.http.routers.qrplatba-http.entryPoints=http
