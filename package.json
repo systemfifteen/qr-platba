@@ -1,0 +1,20 @@
+{
+  "name": "qr-platba",
+  "version": "1.0.0",
+  "description": "Platobný QR z ktorejkoľvek krajiny → PAY by square alebo údaje pre Revolut",
+  "scripts": {
+    "test": "node --test test/formats.test.mjs",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "bysquare": "4.1.4",
+    "jsqr": "1.4.0",
+    "pdfjs-dist": "6.5.438",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "type": "module",
+  "private": "true"
+}

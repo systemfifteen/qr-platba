@@ -1,0 +1,44 @@
+# Coolify: Build Pack = Docker Compose. Žiadne porty na hosta, žiadne tajomstvá, žiadne volumes.
+# Doménu v Coolify pre službu "qrplatba" NEnastavuj: Traefik routre sú tu nižšie, aby nevznikla
+# trasa bez SSO (Coolify by vygeneroval HTTPS router bez autentifikácie).
+# traefik.docker.network = projektová sieť z Coolify (uuid aplikácie), coolify-proxy je v nej.
+services:
+  qrplatba:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    mem_limit: 128m
+    cpus: 0.5
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=COOLIFY_APP_UUID
+      - traefik.http.services.qrplatba.loadbalancer.server.port=8080
+      - traefik.http.middlewares.qrplatba-redirect-https.redirectscheme.scheme=https
+      - traefik.http.routers.qrplatba-http.entryPoints=http
+      - traefik.http.routers.qrplatba-http.rule=Host(`qr.system15.win`)
+      - traefik.http.routers.qrplatba-http.middlewares=qrplatba-redirect-https
+      - traefik.http.routers.qrplatba-http.service=qrplatba
+      - traefik.http.routers.qrplatba-https.entryPoints=https
+      - traefik.http.routers.qrplatba-https.rule=Host(`qr.system15.win`)
+      # SSO (tinyauth + Pocket ID) priamo na jedinom HTTPS routri -> bez neautentifikovanej alternatívy
+      - traefik.http.routers.qrplatba-https.middlewares=sso@file
+      - traefik.http.routers.qrplatba-https.service=qrplatba
+      - traefik.http.routers.qrplatba-https.tls=true
+      - traefik.http.routers.qrplatba-https.tls.certresolver=letsencrypt
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
