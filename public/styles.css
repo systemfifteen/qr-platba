@@ -81,6 +81,12 @@ button,input,select,textarea{font:inherit;color:inherit}
 .fields input{font-size:16px;font-weight:500;color:var(--ink);min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);width:100%}
 .fields input:invalid,.fields input.bad{border-color:var(--err)}
 .fields.inner{margin-top:4px}
+.fields input.need{border-color:var(--warn);box-shadow:0 0 0 3px var(--warnBg)}
+.qrbox .fix{margin-top:12px}
+.check{font-size:13px;color:var(--mut);text-align:center;margin:10px auto 0;max-width:480px;overflow-wrap:anywhere}
+.alts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;font-size:14px;color:var(--mut)}
+.alts button{min-height:36px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);cursor:pointer;font-size:13px}
+.alts button[aria-pressed=true]{border-color:var(--sig);color:var(--sigDeep);font-weight:600}
 #f-iban{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.02em}
 .extra{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:12px 0 0;font-size:14px}
 .extra dt{color:var(--mut)}.extra dd{margin:0;overflow-wrap:anywhere}
@@ -110,3 +116,4 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 .foot{max-width:1240px;margin:0 auto;padding:4px max(4vw,16px) 32px;color:var(--mut);font-size:14px}
 .link{border:0;background:none;color:var(--sigDeep);text-decoration:underline;cursor:pointer;padding:0;font-size:14px}
+.btn:disabled{opacity:.45;cursor:not-allowed}

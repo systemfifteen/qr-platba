@@ -1,6 +1,6 @@
 import QRCode from "qrcode";
 import { parsePayment, cleanIban, ibanValid, fmtIban, SUPPORTED } from "./formats.js";
-import { toBySquare, toEpc, revolutFields, revolutText } from "./outputs.js";
+import { toBySquare, toEpc, revolutFields, revolutText, FieldError } from "./outputs.js";
 import { scanSource, scanPdf, loadImage, startCamera } from "./scan.js";
 
 const $ = (id) => document.getElementById(id);
@@ -11,6 +11,7 @@ const el = (tag, props = {}, ...kids) => {
 };
 
 let cur = null;      // aktuálny model platby (po úpravách vo formulári)
+let alts = [];       // všetky platobné kódy nájdené v jednom obrázku/PDF
 let lastSq = "";     // posledný PAY by square reťazec
 let stopCam = null;
 
@@ -27,18 +28,32 @@ $("fmts").replaceChildren(...SUPPORTED.map(([c, n]) => el("li", {}, el("b", { te
 // ---------- spracovanie nájdeného kódu ----------
 function handleTexts(texts, { fromCamera = false } = {}) {
   let lastErr = null;
-  for (const t of texts) {
-    try {
-      const p = parsePayment(t);
-      show(p, true);
-      status("Hotovo – kód je rozlúštený.");
-      if (fromCamera && navigator.vibrate) navigator.vibrate(60);
-      return true;
-    } catch (e) { lastErr = e; }
+  const found = [];
+  for (const t of [...new Set(texts)]) {
+    try { found.push(parsePayment(t)); } catch (e) { lastErr = e; }
   }
-  if (!fromCamera) status(lastErr?.message || "Nenašiel som platobný kód.", "err");
-  return false;
+  if (!found.length) {
+    if (!fromCamera) status(lastErr?.message || "Nenašiel som platobný kód.", "err");
+    return false;
+  }
+  alts = found;
+  show(found[0], true);
+  status(found.length > 1 ? `Našiel som ${found.length} platobné kódy – zobrazený je prvý, prepnúť môžeš hore vo výsledku.` : "Hotovo – kód je rozlúštený.");
+  if (fromCamera && navigator.vibrate) navigator.vibrate(60);
+  return true;
 }
+function drawAlts() {
+  const box = $("alts");
+  box.hidden = alts.length < 2;
+  if (alts.length < 2) { box.replaceChildren(); return; }
+  box.replaceChildren(el("span", { textContent: `Kódov v súbore: ${alts.length}` }), ...alts.map((a, i) => {
+    const b = el("button", { type: "button", textContent: `${i + 1}. ${a.format.split(" – ")[0]}${a.amount ? " · " + a.amount + " " + a.currency : ""}` });
+    b.dataset.alt = i;
+    b.setAttribute("aria-pressed", String(cur && cur.raw === a.raw));
+    return b;
+  }));
+}
+$("alts").addEventListener("click", (e) => { const b = e.target.closest("button[data-alt]"); if (b) show(alts[+b.dataset.alt], false); });
 
 async function handleFile(file) {
   if (!file) return;
@@ -118,8 +133,10 @@ const F = ["name", "iban", "amount", "currency", "vs", "due", "message", "bic", 
 const fld = (k) => $("f-" + k);
 
 function parseAmount(s) {
-  s = String(s || "").replace(/\s| /g, "");
+  s = String(s || "").replace(/\s|\u00a0/g, "");
   if (!s) return null;
+  // „1.234“ alebo „1.234.567“: tisícová bodka, alebo tri desatinné miesta? Radšej nehádať.
+  if (/^\d{1,3}(\.\d{3})+$/.test(s)) return NaN;
   if (/,\d{1,2}$/.test(s)) s = s.replace(/\./g, "").replace(",", ".");
   else s = s.replace(/,/g, "");
   const n = Number(s);
@@ -128,6 +145,7 @@ function parseAmount(s) {
 
 function show(p, save) {
   cur = { ...p };
+  if (!alts.some((a) => a.raw === p.raw)) alts = [p];
   $("empty").hidden = true;
   $("filled").hidden = false;
   $("fmt").textContent = p.format;
@@ -145,6 +163,7 @@ function show(p, save) {
   fld("ks").value = p.ks || "";
   const extra = [...(p.extra || [])];
   if (p.link) extra.unshift(["Odkaz", p.link]);
+  if (p.bicDerived) extra.push(["BIC", `${p.bic} – doplnený podľa kódu banky (zoznam ČNB)`]);
   $("extra").replaceChildren(...extra.flatMap(([k, v]) => {
     const dd = el("dd");
     if (k === "Odkaz" && /^https:\/\//.test(v)) dd.append(el("a", { href: v, textContent: v, rel: "noopener noreferrer", target: "_blank" }));
@@ -152,6 +171,7 @@ function show(p, save) {
     return [el("dt", { textContent: k }), dd];
   }));
   if (p.link && !p.iban) selectTab("t-rv");
+  drawAlts();
   render();
   if (save) remember(p);
   if (matchMedia("(max-width: 899px)").matches) $("result").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -165,7 +185,7 @@ function readForm() {
   Object.assign(cur, {
     name: fld("name").value.trim(),
     iban,
-    amount: Number.isNaN(amount) ? null : amount,
+    amount,
     currency: fld("currency").value.trim().toUpperCase(),
     vs: fld("vs").value.trim(),
     dueDate: fld("due").value,
@@ -190,29 +210,51 @@ async function qrInto(box, text, caption) {
   if (caption) nodes.push(el("div", { className: "cap", textContent: caption }));
   box.replaceChildren(...nodes);
 }
-function errInto(box, msg) {
-  box.replaceChildren(el("div", { className: "err", textContent: msg }));
+function errInto(box, msg, field) {
+  const kids = [el("div", { className: "err", textContent: msg })];
+  if (field) {
+    const b = el("button", { className: "btn small fix", type: "button", textContent: field === "name" ? "Doplniť meno príjemcu" : "Opraviť" });
+    b.addEventListener("click", () => { const f = fld(field); f.closest("details")?.setAttribute("open", ""); f.focus(); f.scrollIntoView({ block: "center", behavior: "smooth" }); });
+    kids.push(b);
+  }
+  box.replaceChildren(...kids);
+}
+function markNeed(field) {
+  for (const k of ["name", "iban", "currency", "amount"]) fld(k).classList.toggle("need", k === field);
+}
+// Čo je naozaj v kóde – vyrobený kód znova rozlúštime a ukážeme na kontrolu pred platbou
+function checkLine(qr) {
+  try {
+    const b = parsePayment(qr);
+    return "V kóde: " + [b.name, fmtIban(b.iban), b.amount ? `${b.amount.toFixed(2)} ${b.currency}` : `bez sumy (${b.currency})`, b.vs && `VS ${b.vs}`, b.ss && `SS ${b.ss}`, b.ks && `KS ${b.ks}`, b.reference, b.message && `„${b.message}“`, b.dueDate && `splatnosť ${b.dueDate}`].filter(Boolean).join(" · ");
+  } catch { return ""; }
 }
 const amountCaption = (p) => (p.amount ? `${p.amount.toLocaleString("sk-SK", { minimumFractionDigits: 2 })} ${p.currency}` : "suma sa doplní v banke");
 
 async function render() {
   if (!cur) return;
   const p = cur;
+  const badAmount = Number.isNaN(p.amount);
+  markNeed(badAmount ? "amount" : null);
   // PAY by square
   try {
+    if (badAmount) throw new FieldError("amount", "Sume nerozumiem – napíš ju napr. ako 1234,50.");
     const r = toBySquare(p, { version: $("sqVer").value });
     lastSq = r.qr;
     await qrInto($("sq"), r.qr, "PAY by square · " + amountCaption(p));
+    $("sqCheck").textContent = checkLine(r.qr);
     $("sqNotes").replaceChildren(...r.notes.map((n) => el("li", { textContent: n })));
     $("sqSave").disabled = $("sqCopy").disabled = false;
   } catch (e) {
     lastSq = "";
-    errInto($("sq"), e.message);
+    errInto($("sq"), e.message, e instanceof FieldError ? e.field : null);
+    if (e instanceof FieldError) markNeed(e.field);
+    $("sqCheck").textContent = "";
     $("sqNotes").replaceChildren();
     $("sqSave").disabled = $("sqCopy").disabled = true;
   }
   // Revolut
-  const rows = revolutFields(p);
+  const rows = badAmount ? [] : revolutFields(p);
   $("rv").replaceChildren(...(rows.length ? rows.map(([k, v, copy]) => {
     const b = el("button", { className: "btn small", type: "button", textContent: "Kopírovať" });
     b.dataset.copy = copy ?? v;
@@ -220,8 +262,14 @@ async function render() {
   }) : [el("p", { className: "hint", textContent: "Žiadne údaje na skopírovanie." })]));
   // SEPA
   try {
-    await qrInto($("epc"), toEpc(p).qr, "SEPA QR · " + amountCaption(p));
-  } catch (e) { errInto($("epc"), e.message); }
+    if (badAmount) throw new FieldError("amount", "Sume nerozumiem – napíš ju napr. ako 1234,50.");
+    const r = toEpc(p);
+    await qrInto($("epc"), r.qr, "SEPA QR · " + amountCaption(p));
+    $("epcNotes").replaceChildren(...r.notes.map((n) => el("li", { textContent: n })));
+  } catch (e) {
+    errInto($("epc"), e.message, e instanceof FieldError ? e.field : null);
+    $("epcNotes").replaceChildren();
+  }
 }
 
 // ---------- kopírovanie ----------
@@ -287,11 +335,14 @@ document.querySelector(".tabs").addEventListener("keydown", (e) => {
 
 // ---------- história (iba v tomto zariadení) ----------
 const KEY = "qrplatba-hist-v1";
-const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { return []; } };
+const MAX_AGE = 30 * 864e5; // história sa po 30 dňoch sama zahodí
+const load = () => {
+  try { return JSON.parse(localStorage.getItem(KEY) || "[]").filter((x) => x.ts && Date.now() - x.ts < MAX_AGE); } catch { return []; }
+};
 function remember(p) {
   try {
     const h = load().filter((x) => x.raw !== p.raw);
-    h.unshift({ raw: p.raw, label: p.name || (p.iban ? fmtIban(p.iban) : p.format), amount: p.amount, currency: p.currency, at: new Date().toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }) });
+    h.unshift({ ts: Date.now(), raw: p.raw, label: p.name || (p.iban ? fmtIban(p.iban) : p.format), amount: p.amount, currency: p.currency, at: new Date().toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }) });
     localStorage.setItem(KEY, JSON.stringify(h.slice(0, 8)));
   } catch { /* súkromný režim */ }
   drawHist();
@@ -309,7 +360,7 @@ $("hist").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-i]");
   if (!b) return;
   const x = load()[+b.dataset.i];
-  if (x) try { show(parsePayment(x.raw), false); status(""); } catch (err) { status(err.message, "err"); }
+  if (x) try { alts = []; show(parsePayment(x.raw), false); status(""); } catch (err) { status(err.message, "err"); }
 });
 $("histClear").addEventListener("click", () => { try { localStorage.removeItem(KEY); } catch { /* nič */ } drawHist(); });
 drawHist();

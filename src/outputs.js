@@ -3,10 +3,17 @@ import { encode, PaymentOptions } from "bysquare/pay";
 import { Version } from "bysquare";
 import { cleanIban, fmtIban, ibanValid, localAccount } from "./formats.js";
 
+// Symbol (VS/SS/KS) iba ak je to čisté číslo do max cifier. Inak "" a volajúci ho celý presunie do správy –
+// nikdy z neho potichu nevyhadzujeme znaky.
 const digits = (s, max) => {
-  const d = String(s || "").replace(/\D/g, "");
-  return d && d.length <= max ? d : "";
+  const d = String(s || "").replace(/\s/g, "");
+  return new RegExp(`^\\d{1,${max}}$`).test(d) ? d : "";
 };
+
+// Chyba, pri ktorej má UI zvýrazniť konkrétne pole
+export class FieldError extends Error {
+  constructor(field, message) { super(message); this.field = field; }
+}
 const cut = (s, n) => {
   s = String(s || "").replace(/\s+/g, " ").trim();
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
@@ -29,8 +36,12 @@ export function composeNote(p, { withSymbols = false } = {}) {
 // ---------- PAY by square ----------
 export function toBySquare(p, { version = "1.2.0" } = {}) {
   const iban = cleanIban(p.iban);
-  if (!ibanValid(iban)) throw new Error("Chýba platný IBAN.");
-  if (!/^[A-Z]{3}$/.test(p.currency || "")) throw new Error("Chýba mena (napr. EUR).");
+  if (!ibanValid(iban)) throw new FieldError("iban", "Chýba platný IBAN.");
+  if (!/^[A-Z]{3}$/.test(p.currency || "")) throw new FieldError("currency", "Chýba mena (napr. EUR).");
+  // Od PAY by square 1.2.0 (10/2025) je meno príjemcu povinné – banky ním overujú príjemcu
+  // a kód bez neho odmietajú (napr. 365.bank). Preto kód bez mena vôbec nevyrobíme.
+  const name = cut(p.name, 70);
+  if (!name) throw new FieldError("name", "Doplň meno príjemcu (majiteľa účtu) – slovenské banky ho od októbra 2025 vyžadujú a kód bez neho odmietnu.");
   const notes = [];
   const vs = digits(p.vs, 10), ss = digits(p.ss, 10), ks = digits(p.ks, 4);
   // symbol, ktorý sa nezmestí do poľa, presunieme do správy
@@ -53,12 +64,10 @@ export function toBySquare(p, { version = "1.2.0" } = {}) {
   if (ref) pay.originatorsReferenceInformation = ref;
   if (note) pay.paymentNote = note;
   if (p.dueDate) pay.paymentDueDate = p.dueDate.replace(/-/g, "");
-  let v = version;
-  const name = cut(p.name, 70);
-  if (name) pay.beneficiary = { name };
-  else if (v === "1.2.0") { v = "1.1.0"; notes.push("Bez mena príjemcu – kód je vo verzii 1.1.0."); }
-  if (!pay.beneficiary) pay.beneficiary = { name: "" };
-  const qr = encode({ payments: [pay] }, { version: Version[v], validate: v === "1.2.0" });
+  pay.beneficiary = { name };
+  const v = Version[version] !== undefined ? version : "1.2.0";
+  const qr = encode({ payments: [pay] }, { version: Version[v], validate: true });
+  if (spill.length) notes.push(`Do správy pre príjemcu som presunul: ${spill.join(", ")} (nie je to číslo, ktoré by sa zmestilo do poľa symbolu).`);
   if (p.currency !== "EUR") notes.push(`Mena ${p.currency}: nie každá slovenská banka ju z QR prevezme – niektoré ju odmietnu alebo spravia zahraničnú platbu s poplatkom.`);
   return { qr, notes, version: v };
 }
@@ -66,13 +75,16 @@ export function toBySquare(p, { version = "1.2.0" } = {}) {
 // ---------- SEPA QR (EPC, GiroCode) ----------
 export function toEpc(p) {
   const iban = cleanIban(p.iban);
-  if (!ibanValid(iban)) throw new Error("Chýba platný IBAN.");
-  if (p.currency !== "EUR") throw new Error("SEPA QR je iba pre platby v EUR.");
-  if (!p.name) throw new Error("SEPA QR potrebuje meno príjemcu.");
+  if (!ibanValid(iban)) throw new FieldError("iban", "Chýba platný IBAN.");
+  if (p.currency !== "EUR") throw new FieldError("currency", "SEPA QR je iba pre platby v EUR.");
+  if (!p.name) throw new FieldError("name", "SEPA QR potrebuje meno príjemcu.");
+  const bic = /^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(p.bic || "") ? p.bic : "";
+  const notes = [];
   const rf = /^RF\d{2}[A-Z0-9]{1,21}$/.test(String(p.reference || "").replace(/\s/g, "")) ? String(p.reference).replace(/\s/g, "") : "";
   const text = cut(rf ? composeNote({ ...p, reference: "" }, { withSymbols: true }) : composeNote(p, { withSymbols: true }), 140);
-  const lines = ["BCD", "002", "1", "SCT", p.bic || "", cut(p.name, 70), iban, p.amount ? "EUR" + fmtAmount(p.amount) : "", "", rf, rf ? "" : text];
-  return { qr: lines.join("\n").replace(/\n+$/, "") };
+  if (rf && text) notes.push(`SEPA QR unesie popri referencii ${rf} len ju – správa „${cut(text, 60)}“ sa do kódu nedostane.`);
+  const lines = ["BCD", "002", "1", "SCT", bic, cut(p.name, 70), iban, p.amount ? "EUR" + fmtAmount(p.amount) : "", "", rf, rf ? "" : text];
+  return { qr: lines.join("\n").replace(/\n+$/, ""), notes };
 }
 
 // ---------- Text pre Revolut ----------

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parsePayment, ibanValid, localAccount } from "../src/formats.js";
-import { toBySquare, toEpc, revolutText } from "../src/outputs.js";
+import { toBySquare, toEpc, revolutText, FieldError } from "../src/outputs.js";
 
 test("CZ SPAYD – stánok BETEXA (iba účet a mena)", () => {
   const p = parsePayment("SPD*1.0*ACC:CZ7820100000002100976587*CC:CZK");
@@ -111,13 +111,77 @@ test("SPAYD → PAY by square → späť", () => {
   assert.equal(back.message, "Platba za zbozi");
 });
 
-test("PAY by square bez mena → verzia 1.1.0", () => {
+test("PAY by square bez mena príjemcu sa nevyrobí (banky ho od 10/2025 vyžadujú)", () => {
   const p = parsePayment("SPD*1.0*ACC:CZ7820100000002100976587*CC:CZK");
-  const r = toBySquare({ ...p, amount: 150 });
-  assert.equal(r.version, "1.1.0");
+  assert.throws(() => toBySquare({ ...p, amount: 150 }), (e) => e instanceof FieldError && e.field === "name");
+  assert.throws(() => toBySquare({ ...p, amount: 150 }, { version: "1.1.0" }), (e) => e.field === "name");
+});
+
+test("Aukro (CZ SPAYD v EUR, bez mena) → BIC z kódu banky, s menom PAY by square 1.2.0", () => {
+  const p = parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*X-VS:8365058*AM:24.5400000");
+  assert.equal(p.amount, 24.54);
+  assert.equal(p.currency, "EUR");
+  assert.equal(p.vs, "8365058");
+  assert.equal(p.bic, "FIOBCZPP");
+  assert.equal(p.bicDerived, true);
+  const r = toBySquare({ ...p, name: "Jindřiška Testová" });
+  assert.equal(r.version, "1.2.0");
+  assert.equal(r.qr.slice(0, 2), "08", "hlavička: typ 0, verzia 2 (1.2.0)");
   const back = parsePayment(r.qr);
-  assert.equal(back.amount, 150);
-  assert.equal(back.iban, p.iban);
+  assert.deepEqual([back.iban, back.bic, back.amount, back.currency, back.vs, back.name], ["CZ1820100000002802084452", "FIOBCZPP", 24.54, "EUR", "8365058", "Jindriska Testova"]);
+});
+
+test("verzia 1.1.0 na požiadanie (s menom)", () => {
+  const p = parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*AM:10*RN:Test");
+  const r = toBySquare(p, { version: "1.1.0" });
+  assert.equal(r.qr.slice(0, 2), "04");
+  assert.equal(parsePayment(r.qr).name, "Test");
+});
+
+test("VS s písmenami sa neoreže, presunie sa do správy", () => {
+  const p = parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*AM:10*RN:Test*X-VS:AB123*MSG:objednavka");
+  const r = toBySquare(p);
+  const back = parsePayment(r.qr);
+  assert.equal(back.vs, "");
+  assert.equal(back.message, "VS AB123 objednavka");
+  assert.ok(r.notes.some((n) => n.includes("VS AB123")));
+});
+
+test("nový riadok v poli neposunie SEPA QR ani text pre Revolut (review 12/2025)", () => {
+  const p = parsePayment("SPD*1.0*ACC:SK3112000000198742637541+ABCDEFGH%0AEVIL*AM:10*CC:EUR*RN:Jan%0AIBAN: SK00 FAKE");
+  assert.equal(p.bic, "", "neplatný BIC vyhodený");
+  assert.ok(p.warnings.some((w) => w.includes("BIC")));
+  assert.equal(p.name, "Jan IBAN: SK00 FAKE");
+  const L = toEpc(p).qr.split("\n");
+  assert.equal(L[6], "SK3112000000198742637541");
+  assert.equal(revolutText(p).split("\n").filter((l) => l.startsWith("IBAN:")).length, 1);
+});
+
+test("nečitateľná suma → bez sumy + varovanie (nie zlé číslo)", () => {
+  const a = parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*AM:1,234.50");
+  assert.equal(a.amount, null);
+  assert.ok(a.warnings.some((w) => w.includes("1,234.50")));
+  const e = parsePayment("BCD\n002\n1\nSCT\n\nTest\nDE89370400440532013000\nEUR1.234,50");
+  assert.equal(e.amount, null);
+  assert.ok(e.warnings.some((w) => w.includes("EUR1.234,50")));
+});
+
+test("neplatný dátum splatnosti sa vynechá s varovaním", () => {
+  const p = parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*AM:10*DT:20261399");
+  assert.equal(p.dueDate, "");
+  assert.ok(p.warnings.some((w) => w.includes("20261399")));
+});
+
+test("text s dvoma IBANmi → varovanie", () => {
+  const p = parsePayment("Platite z SK31 1200 0000 1987 4263 7541 na DE89 3704 0044 0532 0130 00");
+  assert.ok(p.warnings.some((w) => w.includes("2 rôznych IBANov")));
+});
+
+test("SEPA QR: RF referencia vytlačí správu → poznámka", () => {
+  const p = parsePayment("BCD\n002\n1\nSCT\n\nTest GmbH\nDE89370400440532013000\nEUR12.50\n\nRF18539007547034\nDakujem");
+  const r = toEpc(p);
+  assert.ok(r.qr.includes("RF18539007547034"));
+  assert.ok(r.notes.some((n) => n.includes("Dakujem")));
 });
 
 test("PL → PAY by square v EUR (prepísaná mena)", () => {

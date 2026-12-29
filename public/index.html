@@ -75,10 +75,11 @@
         <h2 id="h-out">Platba</h2>
         <span class="chip" id="fmt"></span>
       </div>
+      <div class="alts" id="alts" hidden></div>
       <ul class="warn" id="warn"></ul>
 
       <form class="fields" id="form" autocomplete="off">
-        <label class="wide">Príjemca<input id="f-name" maxlength="70"></label>
+        <label class="wide">Príjemca – meno majiteľa účtu<input id="f-name" maxlength="70" placeholder="povinné pre PAY by square (napr. Jana Nováková)"></label>
         <label class="wide">IBAN<input id="f-iban" spellcheck="false" autocapitalize="characters"></label>
         <label>Suma<input id="f-amount" inputmode="decimal" placeholder="doplň podľa faktúry"></label>
         <label>Mena<input id="f-currency" maxlength="3" list="currencies" autocapitalize="characters"></label>
@@ -106,6 +107,7 @@
 
       <div role="tabpanel" id="p-sq" aria-labelledby="t-sq" class="panel">
         <div class="qrbox" id="sq"></div>
+        <p class="check" id="sqCheck"></p>
         <ul class="notes" id="sqNotes"></ul>
         <div class="row">
           <button class="btn small" id="sqSave" type="button">Uložiť ako obrázok</button>
@@ -123,6 +125,7 @@
 
       <div role="tabpanel" id="p-epc" aria-labelledby="t-epc" class="panel" hidden>
         <div class="qrbox" id="epc"></div>
+        <ul class="notes" id="epcNotes"></ul>
         <p class="hint">SEPA QR (EPC / GiroCode) čítajú banky najmä v Nemecku, Rakúsku, Holandsku, Belgicku a Fínsku. Len pre platby v EUR.</p>
       </div>
     </div>

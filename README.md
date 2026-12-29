@@ -2,7 +2,9 @@
 
 Odfoť alebo nahraj platobný QR kód z ktorejkoľvek krajiny a dostaneš:
 
-- **PAY by square** pre appku slovenskej banky (verzia 1.2.0, alebo 1.1.0 pre staršie appky),
+- **PAY by square** pre appku slovenskej banky (verzia 1.2.0, alebo 1.1.0 pre staršie appky). Meno príjemcu je povinné –
+  od 10/2025 ním banky overujú príjemcu (Verification of Payee) a kód bez neho odmietajú. Pri českých účtoch sa BIC
+  doplní podľa kódu banky (zoznam ČNB, `python3 tools/update_bic_cz.py`),
 - **údaje pre Revolut** s tlačidlami na kopírovanie (IBAN, národné číslo účtu, kód banky, suma, referencia),
 - **SEPA QR (EPC / GiroCode)** pre platby v EUR.
 

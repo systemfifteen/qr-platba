@@ -6,6 +6,7 @@
 //   reference, message, dueDate ('YYYY-MM-DD'|''), localAccount, extra: [[label, value]], warnings: [] }
 
 import { decode as decodeBySquare } from "bysquare/pay";
+import { BIC_CZ } from "./bic-cz.js";
 
 // ---------- IBAN ----------
 export function cleanIban(s) {
@@ -52,14 +53,27 @@ export function localAccount(iban) {
 function blank(format) {
   return { format, iban: "", bic: "", name: "", amount: null, currency: "EUR", vs: "", ss: "", ks: "", reference: "", message: "", dueDate: "", extra: [], warnings: [] };
 }
+// Varovania z parsovania polí (suma, dátum) – parsePayment ich pripojí k výsledku.
+let fieldWarnings = [];
+// Suma s bodkou ako desatinnou čiarkou (formát QR štandardov). Nečitateľná hodnota → null + varovanie,
+// nikdy nie „skoro správne“ číslo.
 const num = (s) => {
-  if (s == null || s === "") return null;
-  const n = Number(String(s).trim().replace(",", "."));
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+  if (s == null || String(s).trim() === "") return null;
+  const t = String(s).trim();
+  if (!/^\d+(\.\d+)?$/.test(t)) { fieldWarnings.push(`Sumu „${t}“ v kóde neviem prečítať – doplň ju ručne podľa faktúry.`); return null; }
+  const n = Number(t);
+  return n > 0 ? Math.round(n * 100) / 100 : null;
 };
 const ymd = (s) => {
-  const m = /^(\d{4})-?(\d{2})-?(\d{2})/.exec(String(s || "").trim());
-  return m ? `${m[1]}-${m[2]}-${m[3]}` : "";
+  const t = String(s || "").trim();
+  if (!t) return "";
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(t);
+  const d = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (!m || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) {
+    fieldWarnings.push(`Dátum splatnosti „${t}“ nie je platný dátum – vynechal som ho.`);
+    return "";
+  }
+  return `${m[1]}-${m[2]}-${m[3]}`;
 };
 
 // ---------- CZ: QR Platba (SPAYD) ----------
@@ -125,9 +139,11 @@ function parseEpc(t) {
   r.bic = (L[4] || "").trim();
   r.name = (L[5] || "").trim();
   r.iban = cleanIban(L[6]);
-  const am = /^([A-Z]{3})\s*([\d.]+)/.exec((L[7] || "").trim());
+  const amRaw = (L[7] || "").trim();
+  const am = /^([A-Z]{3})(\d+(\.\d{1,2})?)$/.exec(amRaw);
   r.currency = am ? am[1] : "EUR";
   r.amount = am ? num(am[2]) : null;
+  if (amRaw && !am) r.warnings.push(`Sumu „${amRaw}“ v SEPA kóde neviem prečítať – doplň ju ručne podľa faktúry.`);
   if (L[8]?.trim()) r.extra.push(["Kód účelu", L[8].trim()]);
   r.reference = (L[9] || "").trim();
   r.message = (L[10] || "").trim();
@@ -204,9 +220,11 @@ function parseHungary(t) {
   r.bic = (L[3] || "").trim();
   r.name = (L[4] || "").trim();
   r.iban = cleanIban(L[5]);
-  const am = /^([A-Z]{3})(\d+)/.exec((L[6] || "").trim());
+  const amRaw = (L[6] || "").trim();
+  const am = /^([A-Z]{3})(\d+)$/.exec(amRaw);
   r.currency = am ? am[1] : "HUF";
   r.amount = am && +am[2] > 0 ? +am[2] : null;
+  if (amRaw && !am) r.warnings.push(`Sumu „${amRaw}“ v kóde neviem prečítať – doplň ju ručne.`);
   if (L[8]?.trim()) r.extra.push(["Kód účelu", L[8].trim()]);
   r.message = (L[9] || "").trim();
   if (L[12]?.trim()) r.extra.push(["Číslo faktúry", L[12].trim()]);
@@ -252,28 +270,65 @@ function parseLink(t) {
 }
 
 // ---------- Záchrana: v texte je aspoň IBAN ----------
+// Dĺžky IBAN podľa krajiny (SWIFT IBAN registry) – aby sa „SK31 … 7541 na DE89 …“ nezlepilo do jedného.
+const IBAN_LEN = { AD: 24, AT: 20, BE: 16, BG: 22, CH: 21, CY: 28, CZ: 24, DE: 22, DK: 18, EE: 20, ES: 24, FI: 18, FR: 27, GB: 22, GR: 27, HR: 21, HU: 28, IE: 22, IS: 26, IT: 27, LI: 21, LT: 20, LU: 20, LV: 21, MC: 27, MT: 31, NL: 18, NO: 15, PL: 28, PT: 25, RO: 24, SE: 24, SI: 19, SK: 24, SM: 27 };
+function findIbans(text) {
+  const t = text.toUpperCase();
+  const out = [];
+  const re = /\b([A-Z]{2})\d{2}/g;
+  let m;
+  while ((m = re.exec(t))) {
+    // znaky od začiatku kandidáta, medzery/pomlčky medzi skupinami preskočíme
+    let chars = "";
+    for (let i = m.index; i < t.length && chars.length < 34; i++) {
+      const c = t[i];
+      if (/[A-Z0-9]/.test(c)) chars += c;
+      else if (!/[ \-]/.test(c)) break;
+    }
+    const lens = IBAN_LEN[m[1]] ? [IBAN_LEN[m[1]]] : Array.from({ length: 20 }, (_, i) => 34 - i);
+    const hit = lens.map((n) => chars.slice(0, n)).find((c) => c.length >= 15 && ibanValid(c));
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+
 function parseLooseIban(t) {
-  const cands = t.toUpperCase().match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/g) || [];
-  const iban = cands.map(cleanIban).find(ibanValid);
+  const valid = [...new Set(findIbans(t))];
+  const iban = valid[0];
   if (!iban) return null;
   const r = blank("Neznámy formát – našiel sa IBAN");
   r.iban = iban;
   r.currency = "";
   r.message = "";
   r.warnings.push("Formát kódu nepoznám, vytiahol som z neho iba IBAN. Ostatné údaje doplň ručne.");
+  if (valid.length > 1) r.warnings.push(`V texte je ${valid.length} rôznych IBANov (${valid.map(fmtIban).join(", ")}) – skontroluj, ktorý patrí príjemcovi.`);
   r.extra.push(["Pôvodný text", t.length > 300 ? t.slice(0, 300) + "…" : t]);
   return r;
 }
 
 const PARSERS = [parseSpayd, parseEpc, parseSwiss, parseUpn, parseHungary, parseCroatia, parsePoland, parseBySquare, parseLink, parseLooseIban];
 
+const STR = ["iban", "bic", "name", "currency", "vs", "ss", "ks", "reference", "message", "dueDate", "link"];
+// Riadiace znaky (nový riadok, tab…) z hodnoty poľa by v SEPA QR posunuli riadky a v texte pre Revolut
+// vyrobili falošné riadky → všetko na jeden riadok.
+const oneLine = (v) => String(v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s{2,}/g, " ").trim();
+
 export function parsePayment(raw) {
   const t = String(raw || "").replace(/^﻿/, "").trim();
   if (!t) throw new Error("Prázdny kód.");
   for (const p of PARSERS) {
+    fieldWarnings = [];
     const r = p(t);
     if (r) {
       r.raw = t;
+      for (const k of STR) if (typeof r[k] === "string") r[k] = oneLine(r[k]);
+      r.extra = r.extra.map(([k, v]) => [k, oneLine(v)]);
+      r.iban = cleanIban(r.iban);
+      r.bic = r.bic.toUpperCase().replace(/\s/g, "");
+      if (r.bic && !/^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(r.bic)) { r.warnings.push(`BIC „${r.bic}“ nie je platný – vynechal som ho.`); r.bic = ""; }
+      const derived = bicFromIban(r.iban);
+      if (!r.bic && derived) { r.bic = derived; r.bicDerived = true; }
+      r.warnings.unshift(...fieldWarnings);
       if (r.iban && !ibanValid(r.iban)) r.warnings.push("IBAN nesedí na kontrolný súčet – skontroluj ho podľa faktúry.");
       const loc = r.iban ? localAccount(r.iban) : null;
       r.localAccount = loc;
@@ -281,6 +336,13 @@ export function parsePayment(raw) {
     }
   }
   throw new Error("Tento kód nevyzerá ako platobný QR kód, ktorý poznám.");
+}
+
+// BIC podľa kódu banky v IBANe (zatiaľ ČR – zoznam ČNB). Niektoré slovenské banky ho pri
+// zahraničnej SEPA platbe chcú mať vyplnený.
+export function bicFromIban(iban) {
+  const m = /^CZ\d{2}(\d{4})/.exec(cleanIban(iban));
+  return (m && BIC_CZ[m[1]]) || "";
 }
 
 export const SUPPORTED = [

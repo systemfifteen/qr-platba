@@ -61,6 +61,8 @@ with sync_playwright() as p:
     expect(pg.locator("#fmt")).not_to_be_empty(timeout=20000)
     check("CZ" in pg.inner_text("#fmt"), "fotka → CZ SPAYD: " + pg.inner_text("#fmt"))
     check(pg.input_value("#f-iban") == "CZ78 2010 0000 0021 0097 6587", "IBAN z fotky")
+    expect(pg.locator("#sq .err")).to_contain_text("meno príjemcu", timeout=5000)
+    check(pg.locator("#sq svg").count() == 0, "bez mena príjemcu sa PAY by square nevyrobí")
     pg.fill("#f-amount", "150")
     pg.fill("#f-name", "BETEXA")
     pg.wait_for_timeout(500)
@@ -90,8 +92,22 @@ with sync_playwright() as p:
     check(pg.locator("#epc svg").count() == 1, "SEPA QR pre EUR")
     pg.screenshot(path=str(out / "4-faktura.png"), full_page=True)
 
-    # --- vloženie textu, história ---
+    # --- Aukro (CZ SPAYD v EUR bez mena) ---
     pg.click("summary")
+    pg.fill("#raw", "SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*X-VS:8365058*AM:24.5400000")
+    pg.click("#parseBtn")
+    pg.click("#t-sq")
+    expect(pg.locator("#sq .err")).to_contain_text("meno príjemcu", timeout=5000)
+    check("FIOBCZPP" in pg.inner_text("#extra"), "Aukro: BIC doplnený z kódu banky")
+    pg.fill("#f-name", "Jindriska Testova")
+    expect(pg.locator("#sqCheck")).to_contain_text("24.54 EUR", timeout=5000)
+    check("VS 8365058" in pg.inner_text("#sqCheck") and "Jindriska Testova" in pg.inner_text("#sqCheck"), "Aukro: kontrolný riadok (suma, VS, meno)")
+    pg.fill("#f-amount", "1.234")
+    expect(pg.locator("#sq .err")).to_contain_text("Sume nerozumiem", timeout=5000)
+    check(pg.locator("#sq svg").count() == 0, "nejasná suma 1.234 → žiadny QR")
+    pg.screenshot(path=str(out / "4b-aukro.png"), full_page=True)
+
+    # --- vloženie textu, história ---
     pg.fill("#raw", "BCD\n002\n1\nSCT\n\nTest GmbH\nDE89370400440532013000\nEUR12.5\n\n\nRechnung 7")
     pg.click("#parseBtn")
     check(pg.input_value("#f-amount") == "12,50" and "EPC" in pg.inner_text("#fmt"), "vložený EPC text")
