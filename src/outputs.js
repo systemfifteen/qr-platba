@@ -1,7 +1,15 @@
 // Výstupy z jednotného modelu platby: PAY by square, SEPA (EPC) QR a text pre Revolut.
-import { encode, PaymentOptions } from "bysquare/pay";
-import { Version } from "bysquare";
+import { PaymentOptions } from "bysquare/pay";
+import { encodePay, VERSIONS } from "./paybysquare.js";
 import { cleanIban, fmtIban, ibanValid, localAccount } from "./formats.js";
+
+// BIC nesie krajinu na 5.–6. znaku; nesúlad s IBAN býva po ručnej úprave jedného z nich
+export function bicMismatch(iban, bic) {
+  iban = cleanIban(iban);
+  if (!bic || !/^[A-Z]{2}/.test(iban) || !/^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(bic)) return "";
+  const ic = iban.slice(0, 2), bc = bic.slice(4, 6);
+  return ic === bc ? "" : `BIC ${bic} je z inej krajiny (${bc}) ako IBAN (${ic}) – skontroluj ho, alebo ho vymaž.`;
+}
 
 // Symbol (VS/SS/KS) iba ak je to čisté číslo do max cifier. Inak "" a volajúci ho celý presunie do správy –
 // nikdy z neho potichu nevyhadzujeme znaky.
@@ -34,14 +42,17 @@ export function composeNote(p, { withSymbols = false } = {}) {
 }
 
 // ---------- PAY by square ----------
-export function toBySquare(p, { version = "1.2.0" } = {}) {
+// Predvolená je klasická 1.0.0: číta ju každá slovenská banka, 365.bank dokonca iba ju (12/2026).
+// 1.2.0 nesie meno príjemcu (povinné od 10/2025), ale staršie appky ju nerozpoznajú.
+export const DEFAULT_VERSION = "1.0.0";
+export function toBySquare(p, { version = DEFAULT_VERSION } = {}) {
+  if (!VERSIONS.includes(version)) version = DEFAULT_VERSION;
   const iban = cleanIban(p.iban);
   if (!ibanValid(iban)) throw new FieldError("iban", "Chýba platný IBAN.");
   if (!/^[A-Z]{3}$/.test(p.currency || "")) throw new FieldError("currency", "Chýba mena (napr. EUR).");
-  // Od PAY by square 1.2.0 (10/2025) je meno príjemcu povinné – banky ním overujú príjemcu
-  // a kód bez neho odmietajú (napr. 365.bank). Preto kód bez mena vôbec nevyrobíme.
+  // Vo verzii 1.2.0 je meno príjemcu povinné (overenie príjemcu od 10/2025).
   const name = cut(p.name, 70);
-  if (!name) throw new FieldError("name", "Doplň meno príjemcu (majiteľa účtu) – slovenské banky ho od októbra 2025 vyžadujú a kód bez neho odmietnu.");
+  if (!name && version === "1.2.0") throw new FieldError("name", "Verzia 1.2.0 vyžaduje meno príjemcu (majiteľa účtu) – doplň ho, alebo prepni na verziu 1.0.0.");
   const notes = [];
   const vs = digits(p.vs, 10), ss = digits(p.ss, 10), ks = digits(p.ks, 4);
   // symbol, ktorý sa nezmestí do poľa, presunieme do správy
@@ -65,8 +76,11 @@ export function toBySquare(p, { version = "1.2.0" } = {}) {
   if (note) pay.paymentNote = note;
   if (p.dueDate) pay.paymentDueDate = p.dueDate.replace(/-/g, "");
   pay.beneficiary = { name };
-  const v = Version[version] !== undefined ? version : "1.2.0";
-  const qr = encode({ payments: [pay] }, { version: Version[v], validate: true });
+  const v = version;
+  const qr = encodePay({ payments: [pay] }, v);
+  if (v === "1.0.0" && name) notes.push(`Verzia 1.0.0 meno príjemcu neprenáša – ak ho banka pri overení príjemcu vypýta, zadaj „${name}“.`);
+  const mm = bicMismatch(iban, pay.bankAccounts[0].bic);
+  if (mm) notes.push(mm);
   if (spill.length) notes.push(`Do správy pre príjemcu som presunul: ${spill.join(", ")} (nie je to číslo, ktoré by sa zmestilo do poľa symbolu).`);
   if (p.currency !== "EUR") notes.push(`Mena ${p.currency}: nie každá slovenská banka ju z QR prevezme – niektoré ju odmietnu alebo spravia zahraničnú platbu s poplatkom.`);
   return { qr, notes, version: v };
@@ -80,6 +94,8 @@ export function toEpc(p) {
   if (!p.name) throw new FieldError("name", "SEPA QR potrebuje meno príjemcu.");
   const bic = /^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(p.bic || "") ? p.bic : "";
   const notes = [];
+  const mm = bicMismatch(iban, bic);
+  if (mm) notes.push(mm);
   const rf = /^RF\d{2}[A-Z0-9]{1,21}$/.test(String(p.reference || "").replace(/\s/g, "")) ? String(p.reference).replace(/\s/g, "") : "";
   const text = cut(rf ? composeNote({ ...p, reference: "" }, { withSymbols: true }) : composeNote(p, { withSymbols: true }), 140);
   if (rf && text) notes.push(`SEPA QR unesie popri referencii ${rf} len ju – správa „${cut(text, 60)}“ sa do kódu nedostane.`);

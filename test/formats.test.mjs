@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parsePayment, ibanValid, localAccount } from "../src/formats.js";
-import { toBySquare, toEpc, revolutText, FieldError } from "../src/outputs.js";
+import { toBySquare, toEpc, revolutText, FieldError, bicMismatch } from "../src/outputs.js";
+import { encodePay } from "../src/paybysquare.js";
+import { parseAmount } from "../src/amount.js";
 
 test("CZ SPAYD – stánok BETEXA (iba účet a mena)", () => {
   const p = parsePayment("SPD*1.0*ACC:CZ7820100000002100976587*CC:CZK");
@@ -99,7 +101,7 @@ test("nezmysel → chyba", () => {
 
 test("SPAYD → PAY by square → späť", () => {
   const p = parsePayment("SPD*1.0*ACC:CZ5855000000001265098001*AM:480.50*CC:CZK*MSG:Platba za zbozi*X-VS:1234567890*RN:Jan Novák");
-  const { qr, version } = toBySquare(p);
+  const { qr, version } = toBySquare(p, { version: "1.2.0" });
   assert.equal(version, "1.2.0");
   const back = parsePayment(qr);
   assert.equal(back.format, "SK – PAY by square");
@@ -111,10 +113,28 @@ test("SPAYD → PAY by square → späť", () => {
   assert.equal(back.message, "Platba za zbozi");
 });
 
-test("PAY by square bez mena príjemcu sa nevyrobí (banky ho od 10/2025 vyžadujú)", () => {
+test("predvolená verzia 1.0.0 nepotrebuje meno; 1.2.0 bez mena sa nevyrobí", () => {
   const p = parsePayment("SPD*1.0*ACC:CZ7820100000002100976587*CC:CZK");
-  assert.throws(() => toBySquare({ ...p, amount: 150 }), (e) => e instanceof FieldError && e.field === "name");
-  assert.throws(() => toBySquare({ ...p, amount: 150 }, { version: "1.1.0" }), (e) => e.field === "name");
+  const r = toBySquare({ ...p, amount: 150 });
+  assert.equal(r.version, "1.0.0");
+  assert.equal(r.qr.slice(0, 2), "00");
+  assert.equal(parsePayment(r.qr).amount, 150);
+  assert.throws(() => toBySquare({ ...p, amount: 150 }, { version: "1.2.0" }), (e) => e instanceof FieldError && e.field === "name");
+});
+
+test("1.0.0 bajt po bajte = kódy A a D, ktoré 365.bank prijala (test 2026-12-29)", () => {
+  const mk = (iban, bic, vs) => ({ payments: [{ type: 1, amount: 24.54, currencyCode: "EUR", variableSymbol: vs, beneficiary: { name: "" }, bankAccounts: [{ iban, ...(bic ? { bic } : {}) }] }] });
+  assert.equal(encodePay(mk("SK3112000000198742637541", "", "111"), "1.0.0"), "0003M000F4RBQJ0HNR7LSJ0674BKEAL3QNI9VMRRHE8JHEE124B7R4LE5767G5IBLNSONCAK11J0SAGM6L88BEG4KR0VVV8MDO00");
+  assert.equal(encodePay(mk("CZ1820100000002802084452", "FIOBCZPP", "8365058"), "1.0.0"), "0004E00062N0R9D09C97P9SG0V8F73B078KBN2SSH8EVQGSTFVRNH86B58RPOEV3API8H3PRGMJ29FIJ2ACLQ921L0LP7ANH3T6929FDASG51VCLFVUJIRK0");
+});
+
+test("Aukro cez appku (predvolene 1.0.0) dá presne kód D", () => {
+  const p = parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*X-VS:8365058*AM:24.5400000");
+  const r = toBySquare(p);
+  assert.equal(r.qr, "0004E00062N0R9D09C97P9SG0V8F73B078KBN2SSH8EVQGSTFVRNH86B58RPOEV3API8H3PRGMJ29FIJ2ACLQ921L0LP7ANH3T6929FDASG51VCLFVUJIRK0");
+  assert.deepEqual(r.notes, []);
+  const n = toBySquare({ ...p, name: "Jana" });
+  assert.ok(n.notes.some((x) => x.includes("Jana")), "upozornenie, že 1.0.0 meno neprenáša");
 });
 
 test("Aukro (CZ SPAYD v EUR, bez mena) → BIC z kódu banky, s menom PAY by square 1.2.0", () => {
@@ -124,7 +144,7 @@ test("Aukro (CZ SPAYD v EUR, bez mena) → BIC z kódu banky, s menom PAY by squ
   assert.equal(p.vs, "8365058");
   assert.equal(p.bic, "FIOBCZPP");
   assert.equal(p.bicDerived, true);
-  const r = toBySquare({ ...p, name: "Jindřiška Testová" });
+  const r = toBySquare({ ...p, name: "Jindřiška Testová" }, { version: "1.2.0" });
   assert.equal(r.version, "1.2.0");
   assert.equal(r.qr.slice(0, 2), "08", "hlavička: typ 0, verzia 2 (1.2.0)");
   const back = parsePayment(r.qr);
@@ -140,7 +160,7 @@ test("verzia 1.1.0 na požiadanie (s menom)", () => {
 
 test("VS s písmenami sa neoreže, presunie sa do správy", () => {
   const p = parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*AM:10*RN:Test*X-VS:AB123*MSG:objednavka");
-  const r = toBySquare(p);
+  const r = toBySquare(p, { version: "1.2.0" });
   const back = parsePayment(r.qr);
   assert.equal(back.vs, "");
   assert.equal(back.message, "VS AB123 objednavka");
@@ -186,11 +206,12 @@ test("SEPA QR: RF referencia vytlačí správu → poznámka", () => {
 
 test("PL → PAY by square v EUR (prepísaná mena)", () => {
   const p = parsePayment("5213017228|PL|61109010140000071219812874|012345|Bracia Testowi|FV 123/2026|||");
-  const r = toBySquare({ ...p, currency: "EUR", amount: 28.9 });
+  const r = toBySquare({ ...p, currency: "EUR", amount: 28.9 }, { version: "1.2.0" });
   const back = parsePayment(r.qr);
   assert.equal(back.currency, "EUR");
   assert.equal(back.amount, 28.9);
   assert.equal(back.message, "FV 123/2026");
+  assert.equal(back.name, "Bracia Testowi");
   assert.deepEqual(r.notes, []);
 });
 
@@ -210,4 +231,19 @@ test("text pre Revolut", () => {
   assert.match(t, /Kód banky: 2010/);
   assert.match(t, /Suma: 150.00 CZK/);
   assert.match(t, /Referencia \(poznámka\): VS 42/);
+});
+
+test("ručná suma: jednoznačné zápisy prejdú, nejasné sú NaN (review Hermes P1)", () => {
+  const ok = { "1234": 1234, "1234,5": 1234.5, "1234,56": 1234.56, "1234.56": 1234.56, "0,5": 0.5, "1 234,56": 1234.56,
+    "1\u00a0234,56": 1234.56, "1.234,56": 1234.56, "1,234.56": 1234.56, "1.234.567": 1234567, "1 234 567": 1234567, "24,5400000": 24.54, "24.54": 24.54 };
+  for (const [k, v] of Object.entries(ok)) assert.equal(parseAmount(k), v, k);
+  for (const k of ["1,234", "1.234", "24,540", "0,001", "1,2,3", "abc", "12 34", "-5", "0", "1.234,567", "1000000000"]) assert.ok(Number.isNaN(parseAmount(k)), k);
+  assert.equal(parseAmount(""), null);
+});
+
+test("BIC z inej krajiny ako IBAN → upozornenie (review Hermes P2)", () => {
+  assert.equal(bicMismatch("CZ1820100000002802084452", "FIOBCZPP"), "");
+  assert.match(bicMismatch("DE89370400440532013000", "FIOBCZPP"), /inej krajiny/);
+  const r = toBySquare({ ...parsePayment("SPD*1.0*ACC:CZ1820100000002802084452*CC:EUR*AM:10"), iban: "DE89370400440532013000" });
+  assert.ok(r.notes.some((n) => n.includes("inej krajiny")));
 });

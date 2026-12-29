@@ -79,7 +79,7 @@
       <ul class="warn" id="warn"></ul>
 
       <form class="fields" id="form" autocomplete="off">
-        <label class="wide">Príjemca – meno majiteľa účtu<input id="f-name" maxlength="70" placeholder="povinné pre PAY by square (napr. Jana Nováková)"></label>
+        <label class="wide">Príjemca – meno majiteľa účtu<input id="f-name" maxlength="70" placeholder="napr. Jana Nováková (povinné pre verziu 1.2.0)"></label>
         <label class="wide">IBAN<input id="f-iban" spellcheck="false" autocapitalize="characters"></label>
         <label>Suma<input id="f-amount" inputmode="decimal" placeholder="doplň podľa faktúry"></label>
         <label>Mena<input id="f-currency" maxlength="3" list="currencies" autocapitalize="characters"></label>
@@ -112,9 +112,9 @@
         <div class="row">
           <button class="btn small" id="sqSave" type="button">Uložiť ako obrázok</button>
           <button class="btn small" id="sqCopy" type="button">Kopírovať kód</button>
-          <label class="ver">Verzia <select id="sqVer"><option>1.2.0</option><option>1.1.0</option></select></label>
+          <label class="ver">Verzia <select id="sqVer"><option value="1.0.0">1.0.0 – všetky banky</option><option value="1.2.0">1.2.0 – s menom príjemcu</option><option value="1.1.0">1.1.0</option></select></label>
         </div>
-        <p class="hint">Otvor appku banky → platba cez QR. Na tom istom telefóne obrázok ulož a v banke zvoľ „QR z galérie“.</p>
+        <p class="hint">Otvor appku banky → platba cez QR. Na tom istom telefóne obrázok ulož a v banke zvoľ „QR z galérie“. Ak banka kód nerozpozná, skús inú verziu (365.bank číta iba 1.0.0).</p>
       </div>
 
       <div role="tabpanel" id="p-rv" aria-labelledby="t-rv" class="panel" hidden>

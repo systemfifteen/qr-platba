@@ -2,9 +2,11 @@
 
 Odfoť alebo nahraj platobný QR kód z ktorejkoľvek krajiny a dostaneš:
 
-- **PAY by square** pre appku slovenskej banky (verzia 1.2.0, alebo 1.1.0 pre staršie appky). Meno príjemcu je povinné –
-  od 10/2025 ním banky overujú príjemcu (Verification of Payee) a kód bez neho odmietajú. Pri českých účtoch sa BIC
-  doplní podľa kódu banky (zoznam ČNB, `python3 tools/update_bic_cz.py`),
+- **PAY by square** pre appku slovenskej banky. Predvolene **verzia 1.0.0** – číta ju každá banka, 365.bank dokonca
+  iba ju (test 2026-12-29: 1.1.0 ani 1.2.0 nerozpozná). Verzia 1.2.0 nesie meno príjemcu (povinné pre ňu od 10/2025),
+  1.0.0 meno neprenáša – banka si ho pri overení príjemcu vypýta. 1.0.0 kóduje vlastný `src/paybysquare.js`
+  (knižnica bysquare by pridala polia príjemcu). Pri českých účtoch sa BIC doplní podľa kódu banky
+  (zoznam ČNB, `python3 tools/update_bic_cz.py`),
 - **údaje pre Revolut** s tlačidlami na kopírovanie (IBAN, národné číslo účtu, kód banky, suma, referencia),
 - **SEPA QR (EPC / GiroCode)** pre platby v EUR.
 

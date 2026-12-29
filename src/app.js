@@ -1,6 +1,8 @@
 import QRCode from "qrcode";
 import { parsePayment, cleanIban, ibanValid, fmtIban, SUPPORTED } from "./formats.js";
-import { toBySquare, toEpc, revolutFields, revolutText, FieldError } from "./outputs.js";
+import { toBySquare, toEpc, revolutFields, revolutText, FieldError, DEFAULT_VERSION } from "./outputs.js";
+import { parseAmount } from "./amount.js";
+import { bicFromIban } from "./formats.js";
 import { scanSource, scanPdf, loadImage, startCamera } from "./scan.js";
 
 const $ = (id) => document.getElementById(id);
@@ -132,16 +134,6 @@ $("camBtn").addEventListener("click", async () => {
 const F = ["name", "iban", "amount", "currency", "vs", "due", "message", "bic", "reference", "ss", "ks"];
 const fld = (k) => $("f-" + k);
 
-function parseAmount(s) {
-  s = String(s || "").replace(/\s|\u00a0/g, "");
-  if (!s) return null;
-  // „1.234“ alebo „1.234.567“: tisícová bodka, alebo tri desatinné miesta? Radšej nehádať.
-  if (/^\d{1,3}(\.\d{3})+$/.test(s)) return NaN;
-  if (/,\d{1,2}$/.test(s)) s = s.replace(/\./g, "").replace(",", ".");
-  else s = s.replace(/,/g, "");
-  const n = Number(s);
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : NaN;
-}
 
 function show(p, save) {
   cur = { ...p };
@@ -161,15 +153,7 @@ function show(p, save) {
   fld("reference").value = p.reference || "";
   fld("ss").value = p.ss || "";
   fld("ks").value = p.ks || "";
-  const extra = [...(p.extra || [])];
-  if (p.link) extra.unshift(["Odkaz", p.link]);
-  if (p.bicDerived) extra.push(["BIC", `${p.bic} – doplnený podľa kódu banky (zoznam ČNB)`]);
-  $("extra").replaceChildren(...extra.flatMap(([k, v]) => {
-    const dd = el("dd");
-    if (k === "Odkaz" && /^https:\/\//.test(v)) dd.append(el("a", { href: v, textContent: v, rel: "noopener noreferrer", target: "_blank" }));
-    else dd.textContent = v;
-    return [el("dt", { textContent: k }), dd];
-  }));
+  drawExtra();
   if (p.link && !p.iban) selectTab("t-rv");
   drawAlts();
   render();
@@ -177,11 +161,31 @@ function show(p, save) {
   if (matchMedia("(max-width: 899px)").matches) $("result").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function drawExtra() {
+  const p = cur;
+  const extra = [...(p.extra || [])];
+  if (p.link) extra.unshift(["Odkaz", p.link]);
+  if (p.bicDerived) extra.push(["BIC", `${fld("bic").value} – doplnený podľa kódu banky (zoznam ČNB)`]);
+  $("extra").replaceChildren(...extra.flatMap(([k, v]) => {
+    const dd = el("dd");
+    if (k === "Odkaz" && /^https:\/\//.test(v)) dd.append(el("a", { href: v, textContent: v, rel: "noopener noreferrer", target: "_blank" }));
+    else dd.textContent = v;
+    return [el("dt", { textContent: k }), dd];
+  }));
+}
+
 function readForm() {
   const amount = parseAmount(fld("amount").value);
   fld("amount").classList.toggle("bad", Number.isNaN(amount));
   const iban = cleanIban(fld("iban").value);
   fld("iban").classList.toggle("bad", !!iban && !ibanValid(iban));
+  // automaticky doplnený BIC patrí k IBANu → pri zmene IBANu ho prepočítaj (review Hermes P2)
+  if (iban !== cur.iban && cur.bicDerived) {
+    const b = bicFromIban(iban);
+    fld("bic").value = b;
+    cur.bicDerived = !!b;
+    drawExtra();
+  }
   Object.assign(cur, {
     name: fld("name").value.trim(),
     iban,
@@ -198,8 +202,12 @@ function readForm() {
 }
 let t = null;
 F.forEach((k) => fld(k).addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { readForm(); render(); }, 180); }));
+// ručne prepísaný BIC už nie je automatický
+fld("bic").addEventListener("input", () => { if (cur?.bicDerived) { cur.bicDerived = false; drawExtra(); } });
 $("form").addEventListener("submit", (e) => e.preventDefault());
-$("sqVer").addEventListener("change", () => render());
+const VKEY = "qrplatba-version";
+try { const v = localStorage.getItem(VKEY); $("sqVer").value = v && [...$("sqVer").options].some((o) => o.value === v) ? v : DEFAULT_VERSION; } catch { $("sqVer").value = DEFAULT_VERSION; }
+$("sqVer").addEventListener("change", () => { try { localStorage.setItem(VKEY, $("sqVer").value); } catch { /* nič */ } render(); });
 
 // ---------- výstupy ----------
 async function qrInto(box, text, caption) {
@@ -337,7 +345,13 @@ document.querySelector(".tabs").addEventListener("keydown", (e) => {
 const KEY = "qrplatba-hist-v1";
 const MAX_AGE = 30 * 864e5; // história sa po 30 dňoch sama zahodí
 const load = () => {
-  try { return JSON.parse(localStorage.getItem(KEY) || "[]").filter((x) => x.ts && Date.now() - x.ts < MAX_AGE); } catch { return []; }
+  try {
+    const all = JSON.parse(localStorage.getItem(KEY) || "[]");
+    const keep = all.filter((x) => x.ts && Date.now() - x.ts < MAX_AGE);
+    // staré záznamy naozaj zmaž, nielen skry (review Hermes P3)
+    if (keep.length !== all.length) keep.length ? localStorage.setItem(KEY, JSON.stringify(keep)) : localStorage.removeItem(KEY);
+    return keep;
+  } catch { return []; }
 };
 function remember(p) {
   try {
