@@ -201,7 +201,20 @@ function readForm() {
   });
 }
 let t = null;
-F.forEach((k) => fld(k).addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { readForm(); render(); }, 180); }));
+// Počas písania (180 ms oneskorenie) sú výstupy zastarané → kopírovanie a uloženie hneď vypni,
+// render() ich znova zapne, ak sú údaje v poriadku (review Hermes 2. kolo).
+function lockOutputs() {
+  for (const b of [$("sqSave"), $("sqCopy"), $("rvAll"), ...$("rv").querySelectorAll("button[data-copy]")]) b.disabled = true;
+}
+F.forEach((k) => fld(k).addEventListener("input", () => { lockOutputs(); clearTimeout(t); t = setTimeout(() => { readForm(); render(); }, 180); }));
+// Pred kopírovaním ešte raz prečítaj formulár – nikdy nekopíruj údaje s neplatnou sumou.
+function freshOrNull() {
+  if (!cur) return null;
+  clearTimeout(t);
+  readForm();
+  if (Number.isNaN(cur.amount)) { render(); status("Sume nerozumiem – oprav ju, kým niečo skopíruješ.", "err"); return null; }
+  return cur;
+}
 // ručne prepísaný BIC už nie je automatický
 fld("bic").addEventListener("input", () => { if (cur?.bicDerived) { cur.bicDerived = false; drawExtra(); } });
 $("form").addEventListener("submit", (e) => e.preventDefault());
@@ -263,6 +276,7 @@ async function render() {
   }
   // Revolut
   const rows = badAmount ? [] : revolutFields(p);
+  $("rvAll").disabled = !rows.length;
   $("rv").replaceChildren(...(rows.length ? rows.map(([k, v, copy]) => {
     const b = el("button", { className: "btn small", type: "button", textContent: "Kopírovať" });
     b.dataset.copy = copy ?? v;
@@ -295,12 +309,14 @@ async function copy(text, btn) {
     setTimeout(() => { btn.textContent = o; btn.classList.remove("ok"); }, 1400);
   }
 }
-$("rv").addEventListener("click", (e) => { const b = e.target.closest("button[data-copy]"); if (b) copy(b.dataset.copy, b); });
-$("rvAll").addEventListener("click", (e) => cur && copy(revolutText(cur), e.currentTarget));
-$("sqCopy").addEventListener("click", (e) => lastSq && copy(lastSq, e.currentTarget));
+$("rv").addEventListener("click", (e) => { const b = e.target.closest("button[data-copy]"); if (b && freshOrNull()) copy(b.dataset.copy, b); });
+$("rvAll").addEventListener("click", (e) => { const p = freshOrNull(); if (p) copy(revolutText(p), e.currentTarget); });
+$("sqCopy").addEventListener("click", async (e) => { if (!freshOrNull()) return; await render(); if (lastSq) copy(lastSq, e.currentTarget); });
 
 // uloženie PAY by square ako PNG (na mobile cez zdieľanie → Uložiť do Fotiek)
 $("sqSave").addEventListener("click", async () => {
+  if (!freshOrNull()) return;
+  await render();
   if (!lastSq || !cur) return;
   const c = document.createElement("canvas");
   await QRCode.toCanvas(c, lastSq, { errorCorrectionLevel: "M", margin: 3, width: 900, color: { dark: "#000000", light: "#ffffff" } });
